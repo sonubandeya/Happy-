@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code Art Video</title>
+<style>
+body{margin:0;background:#06101f;color:#dbeafe;font-family:sans-serif;text-align:center;padding:20px}
+.box{max-width:420px;margin:auto}
+label{display:block;margin:16px 0 6px;text-align:left}
+input{width:100%}
+button,a.btn{display:block;width:100%;margin-top:18px;padding:14px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:16px;text-decoration:none;box-sizing:border-box}
+button:disabled{opacity:.5}
+canvas,#out{width:100%;margin-top:18px;border-radius:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Code Art Video</h2>
+  <p>Your video stays on your device.</p>
+  <label>Video</label><input type="file" id="vid" accept="video/*">
+  <label>Song (optional)</label><input type="file" id="song" accept="audio/*">
+  <button id="go">Create</button>
+  <p id="msg"></p>
+  <canvas id="cv" hidden></canvas>
+  <video id="out" controls playsinline hidden></video>
+  <a id="dl" class="btn" hidden>Download</a>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const CHARS = " .-_~+<>i!lI?/\\|()1{}[]rjft*xvczXYUJCLQ0OZmwqpdbkhao#MW&8%B@$";
+const COLS = 120, CW = 6, LH = 9;
+
+$("go").onclick = async () => {
+  const file = $("vid").files[0];
+  if (!file) return $("msg").textContent = "Please choose a video first.";
+  if (!window.MediaRecorder) return $("msg").textContent = "Please open this page in Chrome.";
+
+  $("go").disabled = true;
+  $("out").hidden = $("dl").hidden = true;
+  const audio = new AudioContext();
+  const urls = [];
+  const load = (tag, f) => {
+    const el = document.createElement(tag);
+    el.src = URL.createObjectURL(f);
+    urls.push(el.src);
+    el.playsInline = true;
+    el.preload = "auto";
+    return new Promise((ok, fail) => {
+      el.onloadeddata = () => ok(el);
+      el.onerror = () => fail(new Error("This file could not be opened."));
+      el.load();
+    });
+  };
+
+  try {
+    await audio.resume();
+    const video = await load("video", file);
+    const songFile = $("song").files[0];
+    const song = songFile ? await load("audio", songFile) : null;
+
+    // sound: chosen song, otherwise the video's own audio
+    const dest = audio.createMediaStreamDestination();
+    const source = audio.createMediaElementSource(song || video);
+    source.connect(dest);
+    source.connect(audio.destination);
+    if (song) video.muted = true;
+
+    const rows = Math.max(1, Math.round(COLS * CW * video.videoHeight / video.videoWidth / LH));
+    const cv = $("cv"), ctx = cv.getContext("2d");
+    cv.width = COLS * CW;
+    cv.height = rows * LH;
+    const small = document.createElement("canvas");
+    small.width = COLS;
+    small.height = rows;
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+
+    const draw = () => {
+      sctx.drawImage(video, 0, 0, COLS, rows);
+      const d = sctx.getImageData(0, 0, COLS, rows).data;
+      const g = new Float32Array(COLS * rows);
+      let lo = 255, hi = 0;
+      for (let i = 0; i < g.length; i++) {
+        g[i] = .299 * d[i*4] + .587 * d[i*4+1] + .114 * d[i*4+2];
+        lo = Math.min(lo, g[i]);
+        hi = Math.max(hi, g[i]);
+      }
+      ctx.fillStyle = "#0a1a33";
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.font = "bold 9px monospace";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = "#a9cdfa";
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const i = y * COLS + x;
+          let v = g[i];
+          // sharpen face edges
+          if (x > 0 && y > 0 && x < COLS-1 && y < rows-1)
+            v += v - (g[i-1] + g[i+1] + g[i-COLS] + g[i+COLS]) / 4;
+          v = Math.min(1, Math.max(0, (v - lo) / Math.max(1, hi - lo)));
+          ctx.fillText(CHARS[Math.round(v * (CHARS.length - 1))], x * CW, y * LH);
+        }
+      }
+    };
+
+    draw();
+    cv.hidden = false;
+    const stream = cv.captureStream(30);
+    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    const type = ["video/mp4", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 6e6 });
+    const parts = [];
+    rec.ondataavailable = e => parts.push(e.data);
+    const done = new Promise(ok => rec.onstop = ok);
+
+    await video.play();
+    if (song) await song.play();
+    rec.start();
+    const loop = () => {
+      if (video.ended) { rec.stop(); if (song) song.pause(); return; }
+      draw();
+      $("msg").textContent = "Creating... " + (isFinite(video.duration) ? Math.round(video.currentTime / video.duration * 100) + "%" : "") + " (keep this screen open)";
+      requestAnimationFrame(loop);
+    };
+    loop();
+    await done;
+
+    const url = URL.createObjectURL(new Blob(parts, { type }));
+    $("out").src = url;
+    $("dl").href = url;
+    $("dl").download = "code-art." + (type.includes("mp4") ? "mp4" : "webm");
+    cv.hidden = true;
+    $("out").hidden = $("dl").hidden = false;
+    $("msg").textContent = "Done!";
+  } catch (e) {
+    $("msg").textContent = "Error: " + e.message;
+  } finally {
+    audio.close();
+    urls.forEach(u => URL.revokeObjectURL(u));
+    $("go").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
